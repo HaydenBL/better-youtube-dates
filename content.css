@@ -1,0 +1,8 @@
+[data-byd-hidden] {
+  display: none !important;
+}
+
+#byd-date[data-byd-standalone] {
+  font-weight: 500;
+  margin-right: 8px;
+}
