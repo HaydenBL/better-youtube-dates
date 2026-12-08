@@ -6,3 +6,24 @@
   font-weight: 500;
   margin-right: 8px;
 }
+
+/* Full view count on its own line: big bold number, small grey label. */
+#byd-views {
+  display: flex !important;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--yt-spec-text-primary, #0f0f0f) !important;
+  font-size: 18px !important;
+  line-height: 24px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.2px;
+}
+
+/* The label comes from data-label ("view"/"views"), set by content.js. */
+#byd-views::after {
+  content: attr(data-label);
+  color: var(--yt-spec-text-secondary, #606060);
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: normal;
+}

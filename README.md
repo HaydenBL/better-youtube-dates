@@ -1,8 +1,8 @@
 # Better YouTube Dates
 
-A tiny Chrome extension that shows a video's exact upload date (e.g. "Mar 4, 2025")
-on YouTube watch pages in place of "13 days ago". No permissions, no popup, no
-tracking.
+A tiny Chrome extension for YouTube watch pages: replaces "87K views 13 days ago"
+with the full view count on its own line and the exact upload date (e.g.
+"Mar 4, 2025") below it. No permissions, no popup, no tracking.
 
 ## Install
 

@@ -1,4 +1,4 @@
-// Shows the exact upload date on YouTube watch pages.
+// Shows the exact upload date and full view count on YouTube watch pages.
 //
 // Runs in the page's own JS world (manifest "world": "MAIN") so it can read the
 // player data YouTube already loaded, instead of scraping text or making a
@@ -6,9 +6,10 @@
 (() => {
   'use strict';
 
-  const ELEMENT_ID = 'byd-date';
+  const DATE_ID = 'byd-date';
+  const VIEWS_ID = 'byd-views';
   const LOG_PREFIX = '[Better YouTube Dates]';
-  // Marks YouTube's relative date span while the exact date stands in for it.
+  // Marks YouTube's own spans while ours stand in for them.
   const HIDDEN_ATTR = 'data-byd-hidden';
   // Marks the date when shown as a separate label (fallback layout).
   const STANDALONE_ATTR = 'data-byd-standalone';
@@ -22,7 +23,9 @@
   // Ticks without local data before falling back to one network request.
   const FETCH_AFTER_MISSES = 3;
 
-  let shown = { videoId: null, text: null };
+  // What's currently displayed: { videoId, date, views } with date and views
+  // as display text (views is null when there's no fixed count, e.g. live).
+  let shown = { videoId: null, date: null, views: null };
   let navResponse = null;
   let misses = 0;
   let fetchedFor = null;
@@ -32,32 +35,38 @@
     return new URLSearchParams(location.search).get('v');
   }
 
-  // Returns the date string from a player response, or null if the response
-  // is for a different video or lacks the data.
-  function dateFromPlayerResponse(response, videoId) {
-    if (!response || response.videoDetails?.videoId !== videoId) return null;
+  // Returns { date, views } display text from a player response, or null if
+  // the response is for a different video or lacks the date.
+  function infoFromPlayerResponse(response, videoId) {
+    const details = response?.videoDetails;
+    if (details?.videoId !== videoId) return null;
     const mf = response.microformat?.playerMicroformatRenderer;
     if (!mf) return null;
     const live = mf.liveBroadcastDetails?.startTimestamp;
-    if (live) return { value: live, isTimestamp: true };
-    const date = mf.publishDate || mf.uploadDate;
-    return date ? { value: date, isTimestamp: false } : null;
+    const date = live
+      ? formatDate(live, true)
+      : formatDate(mf.publishDate || mf.uploadDate, false);
+    if (!date) return null;
+    // Live streams and upcoming premieres show "watching"/"waiting" counts
+    // there instead of views, so leave those alone.
+    const views = details.isLive || details.isUpcoming ? null : formatViews(details.viewCount);
+    return { date, views };
   }
 
-  function dateFromPage(videoId) {
+  function infoFromPage(videoId) {
     const candidates = [
       navResponse,
       document.getElementById('movie_player')?.getPlayerResponse?.(),
       window.ytInitialPlayerResponse,
     ];
     for (const response of candidates) {
-      const date = dateFromPlayerResponse(response, videoId);
-      if (date) return date;
+      const info = infoFromPlayerResponse(response, videoId);
+      if (info) return info;
     }
     return null;
   }
 
-  async function dateFromApi(videoId) {
+  async function infoFromApi(videoId) {
     const context = window.ytcfg?.get?.('INNERTUBE_CONTEXT');
     if (!context) throw new Error('INNERTUBE_CONTEXT not found');
     const res = await fetch('/youtubei/v1/player?prettyPrint=false', {
@@ -66,10 +75,11 @@
       body: JSON.stringify({ context, videoId }),
     });
     if (!res.ok) throw new Error(`player API returned ${res.status}`);
-    return dateFromPlayerResponse(await res.json(), videoId);
+    return infoFromPlayerResponse(await res.json(), videoId);
   }
 
-  function format({ value, isTimestamp }) {
+  function formatDate(value, isTimestamp) {
+    if (!value) return null;
     // publishDate is the uploader's calendar date (sometimes with a time and
     // offset attached). Use the date part as-is so it isn't shifted a day by
     // timezone conversion. Live start times are real instants, so show those
@@ -85,55 +95,90 @@
     return isNaN(date) ? null : date.toLocaleDateString(undefined, options);
   }
 
+  function formatViews(value) {
+    const count = Number(value);
+    if (!value || !Number.isFinite(count)) return null;
+    return count.toLocaleString();
+  }
+
   // The description's info line is "<views> <relative date> <extras...>", one
-  // span each (blank spans in between). Returns the relative date span, or
-  // null if the line doesn't look like that.
-  function findRelativeDateSpan() {
+  // span each with blank spans in between. Returns those spans plus the blanks
+  // between views and date, or null if the line doesn't look like that.
+  function findInfoLine() {
     const info = document.querySelector('ytd-watch-metadata #info-container #info');
     if (!info) return null;
     const spans = [...info.children].filter(
-      (c) => c.tagName === 'SPAN' && c.id !== ELEMENT_ID && c.textContent.trim()
+      (c) => c.tagName === 'SPAN' && c.id !== DATE_ID && c.id !== VIEWS_ID
     );
-    const span = spans[1];
-    return span && /\d/.test(span.textContent) ? span : null;
+    const [views, relative] = spans.filter((s) => s.textContent.trim());
+    if (!relative || !/\d/.test(relative.textContent)) return null;
+    const gap = spans.slice(spans.indexOf(views) + 1, spans.indexOf(relative));
+    return { views, relative, gap };
   }
 
-  function unhideRelativeDates() {
-    for (const span of document.querySelectorAll(`[${HIDDEN_ATTR}]`)) {
-      span.removeAttribute(HIDDEN_ATTR);
+  // Hides exactly the given elements, un-hiding anything hidden earlier.
+  function setHidden(elements) {
+    for (const el of document.querySelectorAll(`[${HIDDEN_ATTR}]`)) {
+      if (!elements.includes(el)) el.removeAttribute(HIDDEN_ATTR);
     }
+    for (const el of elements) {
+      if (!el.hasAttribute(HIDDEN_ATTR)) el.setAttribute(HIDDEN_ATTR, '');
+    }
+  }
+
+  // Puts our span right before YouTube's, styled with its classes.
+  function standIn(ours, theirs, text) {
+    if (ours.nextElementSibling !== theirs) theirs.before(ours);
+    if (ours.className !== theirs.className) ours.className = theirs.className;
+    if (ours.textContent !== text) ours.textContent = text;
+  }
+
+  function getOrCreate(id) {
+    let el = document.getElementById(id);
+    if (!el) {
+      el = document.createElement('span');
+      el.id = id;
+    }
+    return el;
   }
 
   function render() {
     const videoId = currentVideoId();
-    let el = document.getElementById(ELEMENT_ID);
-    if (!videoId || shown.videoId !== videoId || !shown.text) {
-      el?.remove();
-      unhideRelativeDates();
+    if (!videoId || shown.videoId !== videoId) {
+      document.getElementById(DATE_ID)?.remove();
+      document.getElementById(VIEWS_ID)?.remove();
+      setHidden([]);
       return;
     }
-    if (!el) {
-      el = document.createElement('span');
-      el.id = ELEMENT_ID;
-    }
 
-    const relative = findRelativeDateSpan();
-    if (relative) {
-      // Replace YouTube's "13d ago" with the exact date, styled like it.
-      if (el.nextElementSibling !== relative) relative.before(el);
-      if (el.className !== relative.className) el.className = relative.className;
-      el.removeAttribute(STANDALONE_ATTR);
-      if (!relative.hasAttribute(HIDDEN_ATTR)) relative.setAttribute(HIDDEN_ATTR, '');
-    } else if (!el.isConnected) {
+    const dateEl = getOrCreate(DATE_ID);
+    const line = findInfoLine();
+    if (line) {
+      // Replace "87K views 13d ago" with the full count on its own line and
+      // the exact date starting the next one.
+      dateEl.removeAttribute(STANDALONE_ATTR);
+      standIn(dateEl, line.relative, shown.date);
+      if (shown.views) {
+        const viewsEl = getOrCreate(VIEWS_ID);
+        standIn(viewsEl, line.views, shown.views);
+        const label = shown.views === '1' ? 'view' : 'views';
+        if (viewsEl.dataset.label !== label) viewsEl.dataset.label = label;
+        setHidden([line.views, ...line.gap, line.relative]);
+      } else {
+        document.getElementById(VIEWS_ID)?.remove();
+        setHidden([line.relative]);
+      }
+    } else if (!dateEl.isConnected) {
       // Unknown layout: show the date as its own label instead.
-      unhideRelativeDates();
+      document.getElementById(VIEWS_ID)?.remove();
+      setHidden([]);
       const anchor = ANCHORS.map((s) => document.querySelector(s)).find(Boolean);
       if (!anchor) return; // Page not rendered yet; try again next tick.
-      el.className = '';
-      el.setAttribute(STANDALONE_ATTR, '');
-      anchor.prepend(el);
+      dateEl.className = '';
+      dateEl.setAttribute(STANDALONE_ATTR, '');
+      dateEl.textContent = shown.date;
+      anchor.prepend(dateEl);
     }
-    if (el.textContent !== shown.text) el.textContent = shown.text;
   }
 
   // YouTube re-renders the info line (e.g. when the description is expanded),
@@ -159,25 +204,20 @@
     }
   }
 
-  function show(videoId, date) {
-    const text = date && format(date);
-    if (text) shown = { videoId, text };
-  }
-
   function tick() {
     observeMetadata();
     const videoId = currentVideoId();
     if (videoId && shown.videoId !== videoId) {
-      const date = dateFromPage(videoId);
-      if (date) {
-        show(videoId, date);
+      const info = infoFromPage(videoId);
+      if (info) {
+        shown = { videoId, ...info };
         misses = 0;
       } else if (++misses >= FETCH_AFTER_MISSES && fetchedFor !== videoId) {
         fetchedFor = videoId;
-        dateFromApi(videoId)
-          .then((d) => {
-            if (currentVideoId() === videoId) {
-              show(videoId, d);
+        infoFromApi(videoId)
+          .then((fetched) => {
+            if (fetched && currentVideoId() === videoId) {
+              shown = { videoId, ...fetched };
               render();
             }
           })
