@@ -13,13 +13,16 @@
   const HIDDEN_ATTR = 'data-byd-hidden';
   // Marks the date when shown as a separate label (fallback layout).
   const STANDALONE_ATTR = 'data-byd-standalone';
-  // Places to put the date, tried in order. If YouTube renames one, the next
-  // one still works.
-  const ANCHORS = [
-    'ytd-watch-metadata #info-container',
+  // Where the date goes when no known layout matches, tried in order. Only
+  // inside the description box: better to show nothing yet than to land
+  // somewhere odd (like above the title) while the page is still rendering.
+  const FALLBACK_ANCHORS = [
     'ytd-watch-metadata #description-inner',
-    'ytd-watch-metadata #title',
+    'ytd-watch-metadata #description',
   ];
+  // Warn in the console if a watch page goes this many ticks (seconds)
+  // without a known layout, so a YouTube redesign is easy to spot.
+  const WARN_AFTER_TICKS = 5;
   // Ticks without local data before falling back to one network request.
   const FETCH_AFTER_MISSES = 3;
 
@@ -101,19 +104,75 @@
     return count.toLocaleString();
   }
 
-  // The description's info line is "<views> <relative date> <extras...>", one
-  // span each with blank spans in between. Returns those spans plus the blanks
-  // between views and date, or null if the line doesn't look like that.
-  function findInfoLine() {
-    const info = document.querySelector('ytd-watch-metadata #info-container #info');
-    if (!info) return null;
-    const spans = [...info.children].filter(
-      (c) => c.tagName === 'SPAN' && c.id !== DATE_ID && c.id !== VIEWS_ID
-    );
-    const [views, relative] = spans.filter((s) => s.textContent.trim());
-    if (!relative || !/\d/.test(relative.textContent)) return null;
-    const gap = spans.slice(spans.indexOf(views) + 1, spans.indexOf(relative));
-    return { views, relative, gap };
+  // Known layouts of the description header ("170K views  8h ago  #tags"),
+  // newest first. Each find() returns where our elements go and which of
+  // YouTube's to hide, or null if the page doesn't match. A layout only
+  // matches if its elements actually hold the numbers: YouTube renders both
+  // layouts' elements and fills in one of them per video. When YouTube changes
+  // its markup, add an entry here; anything unmatched falls back to a plain
+  // label at the top of the description box.
+  //   viewsBefore: our view count is inserted before this element
+  //   dateBefore:  our date is inserted before this element
+  //   viewsHide / dateHide: YouTube's elements we stand in for
+  const LAYOUTS = [
+    {
+      // Dec 2026: separate #view-count and #date-text blocks with animated
+      // digits, followed by #info holding only extras (location, hashtags).
+      // On some videos these blocks stay empty and #info is used instead.
+      name: 'view-count + date-text',
+      find() {
+        const container = document.querySelector('ytd-watch-metadata #info-container');
+        const views = container?.querySelector(':scope > #view-count');
+        const date = container?.querySelector(':scope > #date-text');
+        if (!hasDigit(views) || !hasDigit(date)) return null;
+        return {
+          viewsBefore: container,
+          viewsHide: [views],
+          dateBefore: date,
+          dateHide: [date],
+        };
+      },
+    },
+    {
+      // Until Dec 2026: one #info line of spans "<views> <date> <extras...>"
+      // with blank spacer spans in between.
+      name: 'info spans',
+      find() {
+        const info = document.querySelector('ytd-watch-metadata #info-container #info');
+        if (!info) return null;
+        const spans = [...info.children].filter(
+          (c) => c.tagName === 'SPAN' && c.id !== DATE_ID && c.id !== VIEWS_ID
+        );
+        const [views, date] = spans.filter((s) => s.textContent.trim());
+        if (!hasDigit(views) || !hasDigit(date)) return null;
+        const gap = spans.slice(spans.indexOf(views) + 1, spans.indexOf(date));
+        return {
+          viewsBefore: views,
+          viewsHide: [views, ...gap],
+          dateBefore: date,
+          dateHide: [date],
+        };
+      },
+    },
+  ];
+
+  function hasDigit(el) {
+    return !!el && /\d/.test(el.textContent);
+  }
+
+  // Placement comes from the first matching layout. If several match (both
+  // filled in at once), all of their views/date elements get hidden so
+  // nothing shows twice.
+  function findLayout() {
+    const matches = LAYOUTS.map((layout) => ({ name: layout.name, ...layout.find() }))
+      .filter((m) => m.dateBefore);
+    if (!matches.length) return null;
+    return {
+      ...matches[0],
+      name: matches.map((m) => m.name).join(' & '),
+      viewsHide: matches.flatMap((m) => m.viewsHide),
+      dateHide: matches.flatMap((m) => m.dateHide),
+    };
   }
 
   // Hides exactly the given elements, un-hiding anything hidden earlier.
@@ -126,59 +185,71 @@
     }
   }
 
-  // Puts our span right before YouTube's, styled with its classes.
-  function standIn(ours, theirs, text) {
-    if (ours.nextElementSibling !== theirs) theirs.before(ours);
-    if (ours.className !== theirs.className) ours.className = theirs.className;
-    if (ours.textContent !== text) ours.textContent = text;
+  // Moves el right before ref, touching the DOM only if it isn't there yet
+  // (so our own MutationObserver doesn't loop).
+  function placeBefore(el, ref) {
+    if (el.nextElementSibling !== ref) ref.before(el);
   }
 
-  function getOrCreate(id) {
+  function getOrCreate(id, text) {
     let el = document.getElementById(id);
     if (!el) {
       el = document.createElement('span');
       el.id = id;
     }
+    if (el.textContent !== text) el.textContent = text;
     return el;
   }
 
+  function removeAll() {
+    document.getElementById(DATE_ID)?.remove();
+    document.getElementById(VIEWS_ID)?.remove();
+    setHidden([]);
+  }
+
+  // Returns the matched layout's name, 'fallback', or null if nothing could
+  // be placed yet.
   function render() {
     const videoId = currentVideoId();
     if (!videoId || shown.videoId !== videoId) {
-      document.getElementById(DATE_ID)?.remove();
-      document.getElementById(VIEWS_ID)?.remove();
-      setHidden([]);
-      return;
+      removeAll();
+      return null;
     }
 
-    const dateEl = getOrCreate(DATE_ID);
-    const line = findInfoLine();
-    if (line) {
-      // Replace "87K views 13d ago" with the full count on its own line and
+    const dateEl = getOrCreate(DATE_ID, shown.date);
+    const layout = findLayout();
+    if (layout) {
+      // Replace "170K views 8h ago" with the full count on its own line and
       // the exact date starting the next one.
       dateEl.removeAttribute(STANDALONE_ATTR);
-      standIn(dateEl, line.relative, shown.date);
+      placeBefore(dateEl, layout.dateBefore);
+      const hide = [...layout.dateHide];
       if (shown.views) {
-        const viewsEl = getOrCreate(VIEWS_ID);
-        standIn(viewsEl, line.views, shown.views);
+        const viewsEl = getOrCreate(VIEWS_ID, shown.views);
         const label = shown.views === '1' ? 'view' : 'views';
         if (viewsEl.dataset.label !== label) viewsEl.dataset.label = label;
-        setHidden([line.views, ...line.gap, line.relative]);
+        placeBefore(viewsEl, layout.viewsBefore);
+        hide.push(...layout.viewsHide);
       } else {
         document.getElementById(VIEWS_ID)?.remove();
-        setHidden([line.relative]);
       }
-    } else if (!dateEl.isConnected) {
-      // Unknown layout: show the date as its own label instead.
-      document.getElementById(VIEWS_ID)?.remove();
-      setHidden([]);
-      const anchor = ANCHORS.map((s) => document.querySelector(s)).find(Boolean);
-      if (!anchor) return; // Page not rendered yet; try again next tick.
-      dateEl.className = '';
-      dateEl.setAttribute(STANDALONE_ATTR, '');
-      dateEl.textContent = shown.date;
-      anchor.prepend(dateEl);
+      setHidden(hide);
+      return layout.name;
     }
+
+    // Unknown layout: leave YouTube's text alone and show the date as its own
+    // label at the top of the description box. Re-checked every render, so
+    // it moves into place once the box exists or a known layout appears.
+    document.getElementById(VIEWS_ID)?.remove();
+    setHidden([]);
+    const anchor = FALLBACK_ANCHORS.map((s) => document.querySelector(s)).find(Boolean);
+    if (!anchor) {
+      dateEl.remove();
+      return null;
+    }
+    dateEl.setAttribute(STANDALONE_ATTR, '');
+    if (anchor.firstElementChild !== dateEl) anchor.prepend(dateEl);
+    return 'fallback';
   }
 
   // YouTube re-renders the info line (e.g. when the description is expanded),
@@ -224,7 +295,24 @@
           .catch((err) => console.warn(LOG_PREFIX, 'could not get date:', err));
       }
     }
-    render();
+    checkLayout(render());
+  }
+
+  let unknownTicks = 0;
+  let warnedFor = null;
+  function checkLayout(result) {
+    if (result !== 'fallback') {
+      unknownTicks = 0;
+      return;
+    }
+    if (++unknownTicks === WARN_AFTER_TICKS && warnedFor !== shown.videoId) {
+      warnedFor = shown.videoId;
+      console.warn(
+        LOG_PREFIX,
+        'description layout not recognised, showing the date as a plain label.',
+        'YouTube probably changed its markup; see LAYOUTS in content.js.'
+      );
+    }
   }
 
   document.addEventListener('yt-navigate-finish', (e) => {

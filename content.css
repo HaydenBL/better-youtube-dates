@@ -1,15 +1,33 @@
+/* Our elements carry all their own styling (no YouTube class names), so a
+   YouTube CSS rename can't change how they look. Font family and size are
+   inherited from the description box. */
+
 [data-byd-hidden] {
   display: none !important;
 }
 
-#byd-date[data-byd-standalone] {
+#byd-date {
+  color: var(--yt-spec-text-primary, #0f0f0f);
   font-weight: 500;
   margin-right: 8px;
 }
 
-/* Full view count on its own line: big bold number, small grey label. */
+/* Fallback: unknown layout, date on its own line at the top of the box. */
+#byd-date[data-byd-standalone] {
+  display: block;
+  margin: 0 0 4px;
+}
+
+/* Full view count on its own line: big bold number, small grey label.
+   flex-basis + the :has() rule keep it on its own line even when YouTube
+   makes the parent a flex row. */
+:has(> #byd-views) {
+  flex-wrap: wrap !important;
+}
+
 #byd-views {
   display: flex !important;
+  flex-basis: 100%;
   align-items: baseline;
   gap: 4px;
   color: var(--yt-spec-text-primary, #0f0f0f) !important;
