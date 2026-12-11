@@ -1,6 +1,8 @@
 /* Our elements carry all their own styling (no YouTube class names), so a
-   YouTube CSS rename can't change how they look. Font family and size are
-   inherited from the description box. */
+   YouTube CSS rename can't change how they look. The date inherits font
+   family and size from the description box; the view count uses the video
+   title's font (family, width and weight copied in by content.js as
+   --byd-title-* variables). */
 
 [data-byd-hidden] {
   display: none !important;
@@ -31,9 +33,12 @@
   align-items: baseline;
   gap: 4px;
   color: var(--yt-spec-text-primary, #0f0f0f) !important;
+  font-family: var(--byd-title-font, "YouTube Sans", "Roboto", sans-serif) !important;
+  font-stretch: var(--byd-title-stretch, normal) !important;
+  font-variation-settings: var(--byd-title-variation, normal) !important;
   font-size: 18px !important;
   line-height: 24px !important;
-  font-weight: 700 !important;
+  font-weight: var(--byd-title-weight, 700) !important;
   letter-spacing: -0.2px;
 }
 
@@ -43,5 +48,6 @@
   color: var(--yt-spec-text-secondary, #606060);
   font-size: 14px;
   font-weight: 400;
+  font-variation-settings: normal;
   letter-spacing: normal;
 }

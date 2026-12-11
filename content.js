@@ -201,6 +201,29 @@
     return el;
   }
 
+  // Gives the view count the same typeface as the video title, read from the
+  // page so it follows YouTube's font changes. Family alone isn't enough: the
+  // title's condensed look comes from its width (font-stretch / "wdth"
+  // variation), so copy those too. Size stays our own. content.css has
+  // fallbacks for when the title isn't there.
+  const TITLE_FONT_PROPS = {
+    '--byd-title-font': 'font-family',
+    '--byd-title-stretch': 'font-stretch',
+    '--byd-title-variation': 'font-variation-settings',
+    '--byd-title-weight': 'font-weight',
+  };
+  function matchTitleFont(el) {
+    const title = document.querySelector('ytd-watch-metadata #title h1');
+    if (!title) return;
+    const style = getComputedStyle(title);
+    for (const [variable, prop] of Object.entries(TITLE_FONT_PROPS)) {
+      const value = style.getPropertyValue(prop);
+      if (value && el.style.getPropertyValue(variable) !== value) {
+        el.style.setProperty(variable, value);
+      }
+    }
+  }
+
   function removeAll() {
     document.getElementById(DATE_ID)?.remove();
     document.getElementById(VIEWS_ID)?.remove();
@@ -228,6 +251,7 @@
         const viewsEl = getOrCreate(VIEWS_ID, shown.views);
         const label = shown.views === '1' ? 'view' : 'views';
         if (viewsEl.dataset.label !== label) viewsEl.dataset.label = label;
+        matchTitleFont(viewsEl);
         placeBefore(viewsEl, layout.viewsBefore);
         hide.push(...layout.viewsHide);
       } else {
