@@ -322,13 +322,18 @@
     checkLayout(render());
   }
 
+  // Only counts ticks while the tab is visible: YouTube delays filling in the
+  // description header in background tabs, which would otherwise look like
+  // an unknown layout.
   let unknownTicks = 0;
+  let unknownFor = null;
   let warnedFor = null;
   function checkLayout(result) {
-    if (result !== 'fallback') {
+    if (result !== 'fallback' || unknownFor !== shown.videoId) {
       unknownTicks = 0;
-      return;
+      unknownFor = shown.videoId;
     }
+    if (result !== 'fallback' || document.hidden) return;
     if (++unknownTicks === WARN_AFTER_TICKS && warnedFor !== shown.videoId) {
       warnedFor = shown.videoId;
       console.warn(
