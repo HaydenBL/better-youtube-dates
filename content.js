@@ -110,7 +110,8 @@
   // matches if its elements actually hold the numbers: YouTube renders both
   // layouts' elements and fills in one of them per video. When YouTube changes
   // its markup, add an entry here; anything unmatched falls back to a plain
-  // label at the top of the description box.
+  // label at the top of the description box. Never place our elements inside
+  // an element whose children YouTube renders (see 'info spans').
   //   viewsBefore: our view count is inserted before this element
   //   dateBefore:  our date is inserted before this element
   //   viewsHide / dateHide: YouTube's elements we stand in for
@@ -135,21 +136,22 @@
     },
     {
       // Until Dec 2026: one #info line of spans "<views> <date> <extras...>"
-      // with blank spacer spans in between.
+      // with blank spacer spans in between. Our elements go outside #info:
+      // YouTube re-renders it (e.g. on expanding the description) by reusing
+      // its child spans by position, so a span of ours inside it would get
+      // YouTube's text written into it, and YouTube's date would be lost.
       name: 'info spans',
       find() {
-        const info = document.querySelector('ytd-watch-metadata #info-container #info');
+        const info = document.querySelector('ytd-watch-metadata #info-container > #info');
         if (!info) return null;
-        const spans = [...info.children].filter(
-          (c) => c.tagName === 'SPAN' && c.id !== DATE_ID && c.id !== VIEWS_ID
-        );
+        const spans = [...info.children].filter((c) => c.tagName === 'SPAN');
         const [views, date] = spans.filter((s) => s.textContent.trim());
         if (!hasDigit(views) || !hasDigit(date)) return null;
         const gap = spans.slice(spans.indexOf(views) + 1, spans.indexOf(date));
         return {
-          viewsBefore: views,
+          viewsBefore: info.parentElement,
           viewsHide: [views, ...gap],
-          dateBefore: date,
+          dateBefore: info,
           dateHide: [date],
         };
       },
